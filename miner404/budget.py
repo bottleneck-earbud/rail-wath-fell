@@ -38,7 +38,7 @@ LONG_CONTEXT = PRICING["long_context_above_input_tokens"]
 FULL_LIMIT = 5_000_000
 LOW_BUDGET = CREDIT_LIMIT < FULL_LIMIT
 SAFETY = max(0.03, 90_000 / max(CREDIT_LIMIT, 90_000)) if LOW_BUDGET else 0.06
-HARD_ROOM = SAFETY
+HARD_ROOM = 0.01
 TOKENS_PER_IMAGE = 1500
 CHARS_PER_TOKEN = 3.0
 
@@ -94,12 +94,12 @@ class Budget:
             self._reserved_credits += estimate
             return True
 
-    def reserve_hard(self, estimate: float, keep_calls: int = 0, keep_credits: float = 0) -> bool:
+    def reserve_hard(self, estimate: float) -> bool:
 
 
         with self._lock:
-            if (self.calls + self._reserved_calls + 1 + keep_calls > CALL_LIMIT
-                    or self.credits + self._reserved_credits + estimate + keep_credits > CREDIT_LIMIT * (1 - HARD_ROOM)):
+            if (self.calls + self._reserved_calls + 1 > CALL_LIMIT
+                    or self.credits + self._reserved_credits + estimate > CREDIT_LIMIT * (1 - HARD_ROOM)):
                 return False
             self._reserved_calls += 1
             self._reserved_credits += estimate
