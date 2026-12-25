@@ -118,6 +118,24 @@ def _check_png(data: bytes) -> None:
     raise ValueError("incomplete render")
 
 
+def never_low(sheet: bytes) -> bool:
+    """The outline is far from the range of heights in which an angle has to be chosen."""
+    _check_png(sheet)
+    with Image.open(io.BytesIO(sheet)) as image:
+        if image.size != (512, 256):
+            return False
+        pair = np.asarray(_visible(image))
+    high, across = [], []
+    for i in range(2):
+        ys, xs = np.nonzero((pair[:, i * 256:(i + 1) * 256] < 245).any(-1))
+        if ys.size == 0 or ys.size == 256 * 256:
+            return False
+        high.append(int(ys.max() - ys.min() + 1))
+        across.append(int(xs.max() - xs.min() + 1))
+    ratio = max(high) / max(across)
+    return ratio >= TOP + 0.08 or ratio <= LOW - 0.04
+
+
 def angles(sheet: bytes) -> tuple[int, ...]:
     _check_png(sheet)
     with Image.open(io.BytesIO(sheet)) as image:
