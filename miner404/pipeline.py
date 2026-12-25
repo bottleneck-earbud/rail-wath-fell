@@ -127,8 +127,6 @@ LIGHT_NEED = 4500
 RESCUE_POINTED = 4
 RESCUE_TRIES = 24
 LATE_ASK = 1024
-LAST_CALL = (SOL, "high")
-LAST_NEED, LAST_MAX, LAST_TIMES = 9000, 14000, 1
 LATE_SAFETY = 0.015
 LATE_ASK_SAFETY = 0.006
 KNOWN_SAFETY, KNOWN_SPARE, KNOWN_RATE = 0.003, 600, 0.46
@@ -915,7 +913,6 @@ class Pipeline:
         self.lean_free = False
         self.camera_degrees: int | None = None
         self.camera_asked = False
-        self.last, self.last_used = False, 0
         self.full_used = False
         self.gate_estimate = None
         self.rewrite_usage = {}
@@ -1049,14 +1046,6 @@ class Pipeline:
         need = min(LATE_NEED, int(len(module.raw) / MODULE_CHARS_PER_TOKEN) + LATE_THINKING)
         return min(ASTRA_MAX_OUTPUT, int(left // weights["output_credits_per_token"])), need
 
-    def last_room(self, module: Candidate) -> int:
-        """Output cap for the closing parts step by LAST_CALL, after its two gate asks and the held LP call."""
-        weights = PRICING["models"][LAST_CALL[0]]
-        tokens = 0.4162 * (len(self.instructions) + len(module.raw) + 6500) + 1000 * (5 + len(self.closeup)) + 1500
-        left = (CREDIT_LIMIT * (1 - SAFETY) - self.end_reserve - self.budget.credits - self.lean_hold()
-                - 2 * worst_case(SOL, 900, 3, LATE_ASK) - tokens * weights["input_credits_per_token"])
-        return int(left // weights["output_credits_per_token"])
-
     def fit_rest(self, base: list[Step], index: int, module: Candidate) -> list[Step]:
         """Rounds before LATE_FIRST follow the full schedule. After them come edits by LATE while the credits allow one.
         A photo with no room for a first edit keeps the full schedule to its end."""
@@ -1071,11 +1060,6 @@ class Pipeline:
                     edit = base[index] if cap >= need else replace(base[index], rewrites=())
                     if again and LIGHT_NEED <= cap and base[index].rewrites and (cap < need or not with_library(self.image)):
                         edit = replace(base[index], rewrites=((LATE, "medium"),), fallback=None)
-                    elif again and cap < need and self.last_used < LAST_TIMES and base[index].rewrites:
-                        room = self.last_room(module)
-                        if room >= LAST_NEED:
-                            self.last, self.last_used, self.late_cap = True, self.last_used + 1, min(room, LAST_MAX)
-                            edit = replace(base[index], rewrites=(LAST_CALL,), fallback=None)
                     return [edit, *(replace(step, rewrites=()) for step in base[index + 1:])]
                 self.plan, self.full_used = replace(self.plan, steps=self.plan.full, full=()), True
                 base = list(self.plan.steps)
@@ -1407,9 +1391,6 @@ class Pipeline:
                 self.oc_prev[call.oc_kind] = int(getattr(usage, "output_tokens", 0) or 0)
             if result.status != "completed" and call.model == LATE and call.request_id in self.capped and patch.finished_lines(result.output_text):
                 return result
-            if (result.status != "completed" and self.last and call.model == SOL and getattr(call, "oc_kind", "") == "patch"
-                    and call.request_id in self.capped and patch.blocks(result.output_text)):
-                return result
             return result if result.status == "completed" else None
         except APIConnectionError as error:
             raise
@@ -1452,8 +1433,6 @@ class Pipeline:
                     start: str = "plain") -> Call:
         target = prompts.TARGET_INVENTORY if start == "inventory" else prompts.TARGET_PROPORTIONS if start == "proportions" else prompts.TARGET
         content = [{"type": "input_text", "text": target}, self.target, *self.closeup, *extra]
-        if request_id == 1 and self.wide_photo():
-            content[0]["text"] += '\nBefore coding, silently map the reference silhouette onto a unit square. Locate its widest and narrowest sections, the visible top and base, and the two largest gaps inside or between parts. Build the main volumes in a shared coordinate system so their projected spans and those gaps match the photo from the reference direction. Check that thickness and depth still read from a lower oblique view. Keep the same scale relationships as you add surface detail.'
         cap = (self.late_cap if model == LATE else LA_CAP if model == ASTRA62 else self.astra_cap if model == ASTRA
                else EFFORT_MAX_OUTPUT.get(effort, GENERATE_MAX_OUTPUT))
         return Call(request_id, model, self.instructions, content, effort, cap)
@@ -1501,9 +1480,6 @@ class Pipeline:
         if LOW_BUDGET:
             call.reserve_output = sized_output(model, effort, patch_edit, len(parent.raw) / MODULE_CHARS_PER_TOKEN,
                                                call.max_output_tokens)
-        if self.last:
-            call.max_output_tokens = min(call.max_output_tokens, self.late_cap)
-            call.reserve_output = call.max_output_tokens
         return call
 
     def vertex_call(self, request_id: int, raw: str, count: int) -> Call:
@@ -1642,8 +1618,6 @@ class Pipeline:
                     results[index] = saved
                     waiting += calls[index].asks
                     rejected.remove(item)
-        if self.last and bases is not None:
-            rejected = [item for item in rejected if calls[item[0]].model != SOL or calls[item[0]].request_id not in self.capped]
         if self.renderer.over(CHAIN_ROOM) or self.renderer.tired:
             rejected = []
         repairs = [
@@ -2240,7 +2214,7 @@ class Pipeline:
                 if step.fallback and not (self.fits(call, tuple(held), asks) and self.fits_hard(call, tuple(full))):
                     call = self.rewrite_call(request_id, *step.fallback, parent, focus, extra, step.patch)
                 if LOW_BUDGET:
-                    floor = LAST_NEED if self.last else TC_FLOOR_PATCH if step.patch else TC_FLOOR
+                    floor = TC_FLOOR_PATCH if step.patch else TC_FLOOR
                     while (floor < call.max_output_tokens
                            and not (self.fits(call, tuple(held), asks) and self.fits_hard(call, tuple(full)))):
                         call.max_output_tokens = max(floor, call.max_output_tokens - 1000)
